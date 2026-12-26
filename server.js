@@ -5,6 +5,10 @@ app.use(express.json());
 let peers = [];
 let promise = null;
 
+app.get("/ping", (_, res) => {
+    res.send("Pong");
+});
+
 app.post("/connect", async (req, res) => {
     const udpIp = req.body.udpIp;
 
