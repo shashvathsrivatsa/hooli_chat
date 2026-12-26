@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 http = "1.6.0"
-json = "0.12.4"
 # image = "0.25.10"
 # nokhwa = { version = "0.10.11", features = ["input-native", "output-wgpu"] }
 rand = "0.10.5"

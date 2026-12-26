@@ -1,27 +1,15 @@
-mod stun;
-use stun::*;
-
-use std::{
-    net::{ Ipv4Addr, SocketAddrV4 },
-    time::Duration,
-};
-
-use tokio::net::UdpSocket;
-use tokio_util::sync::CancellationToken;
-
-use anyhow::{ anyhow, Error };
-use rand::random;
+use hooli_chat::*;
 
 // ——— Client —————————————————————————————————————————————————————————————————————————————————————————————————————————
 
 #[tokio::main]
 async fn main() {
-    println!("Hello from the client");
+    println!("Client started");
     let socket = UdpSocket::bind("0.0.0.0:0").await.unwrap();
 
     // Hit STUN server
-    let udp_ip = req_stun(&socket).await.unwrap();
-    println!("UDP IP: {:?}", udp_ip);
+    let udp_ip: SocketAddrV4 = req_stun(&socket).await.unwrap();
+    println!("Self IP: {:?}", udp_ip);
 
     // Keep UDP socket open
     let keepalive_token = CancellationToken::new();
@@ -43,9 +31,13 @@ async fn main() {
 
     let res = reqwest::Client::new()
         .post(format!("http://{}/connect", server_ip))
-        .json(&serde_json::json!({ "udp-ip": udp_ip }))
+        .json(&serde_json::json!({ "udpIp": udp_ip }))
         .send()
         .await.unwrap();
+
+    let json: Value = res.json().await.unwrap();
+    let peer: SocketAddrV4 = json["peer"].as_str().unwrap().parse().unwrap();
+    println!("Peer IP: {}", peer);
 
     keepalive_token.cancel();
 
