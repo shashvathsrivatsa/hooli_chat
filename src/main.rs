@@ -59,15 +59,22 @@ async fn main() {
     assert_eq!(&buf[..8], msg, "Failed to connect to peer");
     println!("Connected to peer");
 
-    // Handshake
-
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
     let writer = Arc::new(socket);
     let reader = writer.clone();
-    let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<Buffer>(16);
-    let (tx_format, rx_format) = tokio::sync::oneshot::channel::<usize>();
-    let (tx_render, rx_render) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<CameraMsgType>(16);
+    let (tx_render, rx_render) = std::sync::mpsc::channel::<RenderMsgType>();
+
+    enum CameraMsgType {
+        Handshake { frame_size: u32, resolution: Resolution, format: FrameFormat },
+        Frame(Buffer)
+    }
+
+    enum RenderMsgType {
+        Handshake { width: u32, height: u32, format: FrameFormat },
+        Frame(Vec<u8>)
+    }
 
     // Blocking camera loop
     let blocking_camera_loop = move || {
@@ -77,30 +84,47 @@ async fn main() {
         camera.open_stream().unwrap();
 
         let formats = camera.compatible_camera_formats().unwrap();
-        println!("Camera formats: {:?}", formats);
+        println!("Available camera formats: {:?}", formats);
 
         let frame = camera.frame().unwrap();
-        tx_format.send(frame.buffer().len()).unwrap();
+        let frame_size = frame.buffer().len() as u32;
+        let resolution = frame.resolution();
+        let format = frame.source_frame_format();
+        tx_camera.blocking_send(CameraMsgType::Handshake { frame_size, resolution, format }).unwrap();
 
         loop {
             let frame = camera.frame().unwrap();
-            tx_camera.blocking_send(frame).unwrap();
+            tx_camera.blocking_send(CameraMsgType::Frame(frame)).unwrap();
         }
     };
 
     // Async send loop
     let async_send_loop = async move {
         loop {
-            while let Some(frame) = rx_camera.recv().await {
-                let timestamp: u128 = frame.capture_timestamp().unwrap().as_millis();
-                let buffer = frame.buffer();
+            while let Some(camera_msg) = rx_camera.recv().await {
+                match camera_msg {
+                    CameraMsgType::Handshake { frame_size, resolution, format } => {
+                            let mut msg = [0u8; 1450];
+                            msg[0] = 0;                                                        // Msg type - handshake
+                            msg[1..5].copy_from_slice(&frame_size.to_be_bytes());              // Frame size
+                            msg[5..9].copy_from_slice(&resolution.width_x.to_be_bytes());      // Width
+                            msg[9..13].copy_from_slice(&resolution.height_y.to_be_bytes());    // Height
+                            msg[13..19].copy_from_slice(&format.to_bytes());                   // Format
+                            writer.send_to(&msg, peer).await.unwrap();
+                    }
+                    CameraMsgType::Frame(frame) => {
+                        let timestamp: u128 = frame.capture_timestamp().unwrap().as_millis();
+                        let buffer = frame.buffer();
 
-                for (i, chunk) in buffer.chunks(1430).enumerate() {
-                    let mut msg = [0u8; 1450];
-                    msg[0..16].copy_from_slice(&timestamp.to_be_bytes());    // Timestamp
-                    msg[16..20].copy_from_slice(&i.to_be_bytes());           // Piece
-                    msg[20..(20 + chunk.len())].copy_from_slice(chunk);      // Payload - frame bytes
-                    writer.send_to(&msg, peer).await.unwrap();
+                        for (i, chunk) in buffer.chunks(1430).enumerate() {
+                            let mut msg = [0u8; 1450];
+                            msg[0] = 1;                                              // Msg type - piece
+                            msg[1..17].copy_from_slice(&timestamp.to_be_bytes());    // Timestamp
+                            msg[17..20].copy_from_slice(&i.to_be_bytes());           // Piece
+                            msg[20..(20 + chunk.len())].copy_from_slice(chunk);      // Payload - frame bytes
+                            writer.send_to(&msg, peer).await.unwrap();
+                        }
+                    }
                 }
             }
         }
@@ -108,32 +132,44 @@ async fn main() {
     
     // Async recv loop
     let async_recv_loop = async move {
-        let frame_len = rx_format.await.unwrap();    // TODO: WRONG CAMERA - USE PEER'S - NEED TO WRITE HANDSHAKE
         let mut buf_len = 0;
+        let mut frame_size = usize::MAX;
 
         loop {
             let mut timestamp_cur = 0;
-            let mut frame_buf: Vec<u8> = Vec::with_capacity(frame_len);
+            let mut frame_buf: Vec<u8> = Vec::with_capacity(frame_size);
 
             // per frame
-            while frame_buf.len() < frame_len {
+            while frame_buf.len() < frame_size {
                 while buf_len < 1450 {
                     let (read, _) = reader.recv_from(&mut buf[buf_len..]).await.unwrap();
                     buf_len += read;
                 }
 
-                // drop old frame
-                let timestamp = u128::from_be_bytes(buf[0..16].try_into().unwrap());
+                // handshake received
+                let msg_type = buf[0];
+                if msg_type == 0 {
+                    frame_size = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
 
+                    let width = u32::from_be_bytes(buf[5..9].try_into().unwrap());
+                    let height = u32::from_be_bytes(buf[9..13].try_into().unwrap());
+                    let format = FrameFormat::from_bytes(buf[1..5].try_into().unwrap());
+                    tx_render.send(RenderMsgType::Handshake { width, height, format }).unwrap();
+
+                    continue;
+                }
+
+                // drop old frame
+                let timestamp = u128::from_be_bytes(buf[1..17].try_into().unwrap());
                 if timestamp > timestamp_cur {
                     timestamp_cur = timestamp;
                     frame_buf.clear();
                 }
 
                 // fill in frame
-                let piece = u32::from_be_bytes(buf[16..20].try_into().unwrap());
+                let piece = u32::from_be_bytes([&[0u8], &buf[17..20]].concat().try_into().unwrap());
                 let start_idx = piece as usize * 1430;
-                let end_idx = (start_idx + 1430).min(frame_len);
+                let end_idx = (start_idx + 1430).min(frame_size);
                 frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx)]);
 
                 // clear buffer
@@ -143,13 +179,24 @@ async fn main() {
             }
 
             // send to render channel
-            tx_render.send(frame_buf).unwrap();
+            tx_render.send(RenderMsgType::Frame(frame_buf)).unwrap();
         }
     };
 
     // Blocking render loop
     let blocking_render_loop = move || {
-        let frame_buf = rx_render.recv().unwrap();
+        // let 
+
+        loop {
+            match rx_render.recv().unwrap() {
+                RenderMsgType::Handshake { width, height, format } => {
+
+                }
+                RenderMsgType::Frame(frame_buf) => {
+
+                }
+            }
+        }
     };
 
     // Start
