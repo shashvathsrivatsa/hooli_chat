@@ -18,7 +18,7 @@ pub use nokhwa::{
     buffer::Buffer,
     Camera,
     pixel_format::RgbFormat,
-    utils::{ CameraIndex, RequestedFormat, RequestedFormatType }
+    utils::{ CameraIndex, RequestedFormat, RequestedFormatType  }
 };
 
 // Other
