@@ -27,10 +27,10 @@ async fn main() {
     });
 
     // Send UDP port to matchmaking server
-    let server_ip = "127.0.0.1:6767";
+    let server_ip = "https://hooli-chat.onrender.com";
 
     let res = reqwest::Client::new()
-        .post(format!("http://{}/connect", server_ip))
+        .post(format!("{}/connect", server_ip))
         .json(&serde_json::json!({ "udpIp": udp_ip }))
         .send()
         .await.unwrap();
