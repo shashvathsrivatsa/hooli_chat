@@ -53,5 +53,7 @@ async fn main() {
             _ = tokio::time::sleep(Duration::from_secs(1)) => { hit_stun(&socket).await; }
         };
     }
+
+    println!("Connected to peer");
 }
 
