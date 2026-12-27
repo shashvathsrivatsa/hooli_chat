@@ -2,6 +2,13 @@ use crate::*;
 
 // ——— Stun ———————————————————————————————————————————————————————————————————————————————————————————————————————————
 
+async fn stun_addr() -> Result<std::net::SocketAddr, Error> {
+    tokio::net::lookup_host("stun.l.google.com:19302")
+        .await?
+        .find(|a| a.is_ipv4())
+        .ok_or_else(|| anyhow!("No IPv4 address for STUN server"))
+}
+
 pub async fn req_stun(socket: &UdpSocket) -> Result<SocketAddrV4, Error> {
     let mut req = [0u8; 20];
     req[0] = 0x00;
@@ -11,7 +18,7 @@ pub async fn req_stun(socket: &UdpSocket) -> Result<SocketAddrV4, Error> {
     req[6] = 0xA4;
     req[7] = 0x42;
     req[8..20].copy_from_slice(&random::<[u8; 12]>());
-    socket.send_to(&req, "stun.l.google.com:19302").await?;
+    socket.send_to(&req, stun_addr().await?).await?;
 
     let mut buf = [0u8; 128];
     let (len, _) = socket.recv_from(&mut buf).await?;
@@ -50,6 +57,6 @@ pub async fn hit_stun(socket: &UdpSocket) {
     req[6] = 0xA4;
     req[7] = 0x42;
     req[8..20].copy_from_slice(&random::<[u8; 12]>());
-    socket.send_to(&req, "stun.l.google.com:19302").await.unwrap();
+    socket.send_to(&req, stun_addr().await.unwrap()).await.unwrap();
 }
 
