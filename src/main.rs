@@ -15,7 +15,7 @@ async fn main() {
     let keepalive_token = CancellationToken::new();
     let keepalive_token_clone = keepalive_token.clone();
 
-    let socket = tokio::spawn(async move {
+    let keepalive = tokio::spawn(async move {
         loop {
             tokio::select! {
                 _ = keepalive_token_clone.cancelled() => { break; }
@@ -40,8 +40,18 @@ async fn main() {
     println!("Peer IP: {}", peer);
 
     keepalive_token.cancel();
+    let socket = keepalive.await.unwrap();
 
     // Connect peers
+    let mut buf = [0u8; 1];
 
+    loop {
+        socket.send_to(&[0], peer).await.unwrap();
+
+        tokio::select! {
+            _ = socket.recv_from(&mut buf) => { break; }
+            _ = tokio::time::sleep(Duration::from_secs(1)) => { hit_stun(&socket).await; }
+        };
+    }
 }
 
