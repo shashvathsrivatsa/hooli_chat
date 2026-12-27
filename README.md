@@ -1,4 +1,4 @@
-*Making the world a better place through NAT-traversing adaptive bitrate peer-to-peer video streaming*
+*Making the world a better place through adaptive bitrate p2p video streaming*
 
 ---
 
