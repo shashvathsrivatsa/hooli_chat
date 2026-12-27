@@ -59,17 +59,36 @@ async fn main() {
     assert_eq!(&buf[..8], msg, "Failed to connect to peer");
     println!("Connected to peer");
 
+    let writer = Arc::new(socket);
+    let reader = writer.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Buffer>(16);
+
+    // Blocking camera loop
+    std::thread::spawn(move || {
+        let index = CameraIndex::Index(0);
+        let requested = RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
+        let mut camera = Camera::new(index, requested).unwrap();
+        camera.open_stream().unwrap();
+
+        loop {
+            let frame = camera.frame().unwrap();
+            tx.blocking_send(frame).unwrap();
+        }
+    });
+
     // Async send loop
     tokio::spawn(async move {
         loop {
-
+            while let Some(frame) = rx.recv().await {
+                writer.send_to(frame.buffer(), peer).await.unwrap();
+            }
         }
     });
     
     // Async recv loop
     tokio::spawn(async move {
         loop {
-
+            let (_, _) = reader.recv_from(&mut buf).await.unwrap();
         }
     });
 
