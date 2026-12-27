@@ -43,17 +43,24 @@ async fn main() {
     let socket = keepalive.await.unwrap();
 
     // Connect peers
-    let mut buf = [0u8; 1];
+    let mut buf = [0u8; 2048];
+    let msg: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+    let mut i = 1;
 
     loop {
-        socket.send_to(&[0], peer).await.unwrap();
+        println!("Connection attempt {}", i);
+
+        socket.send_to(&msg, peer).await.unwrap();
 
         tokio::select! {
             _ = socket.recv_from(&mut buf) => { break; }
             _ = tokio::time::sleep(Duration::from_secs(1)) => { hit_stun(&socket).await; }
         };
+
+        i += 1;
     }
 
+    assert_eq!(&buf[..8], msg);
     println!("Connected to peer");
 }
 
