@@ -43,7 +43,7 @@ async fn main() {
     let socket = keepalive.await.unwrap();
 
     // Connect peers
-    let mut buf = [0u8; 16_384];
+    let mut buf = [0u8; 1024];
     let msg: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
     for i in 1..100 {
@@ -82,6 +82,23 @@ async fn main() {
         height: u32,
         format: FrameFormat
     }
+
+    let mut buf = [0u8; 16_384];
+
+    let read_buf = async move |buf: &mut [u8], buf_len: &mut usize, desired_bytes: usize| {
+        while *buf_len < desired_bytes {
+            let (read, _) = reader.recv_from(&mut buf[*buf_len..]).await.unwrap();
+            if read == 0 { continue; }
+            *buf_len += read;
+            println!("Bytes received: {read}");
+        }
+    };
+
+    let clear_buf = |buf: &mut [u8], buf_len: &mut usize, bytes_used: usize| {
+        (0..bytes_used).for_each(|i| buf[i] = 0);
+        (bytes_used..*buf_len).for_each(|i| buf[i - bytes_used] = buf[i]);
+        *buf_len -= bytes_used;
+    };
 
     // Blocking camera loop
     let blocking_camera_loop = move || {
@@ -142,58 +159,60 @@ async fn main() {
     // Async recv loop
     let async_recv_loop = async move {
         let mut buf_len = 0;
-        let mut frame_size = usize::MAX;
+        let frame_size;
 
+        let mut timestamp_cur = 0;
+        let mut frame_buf: Vec<u8>;
+        let mut frame_filled = 0;
+
+        // until handshake received
         loop {
-            let mut timestamp_cur = 0;
-            let mut frame_buf: Vec<u8> = vec![];
+            read_buf(&mut buf, &mut buf_len, 1450).await;
 
-            // per frame
-            while frame_buf.len() < frame_size {
-                while buf_len < 1450 {
-                    println!("{}", "YOOO");
-                    let (read, _) = reader.recv_from(&mut buf[buf_len..]).await.unwrap();
-                    println!("{}", "YOOO2");
-                    buf_len += read;
-                    println!("{}", "yoooooooo");
-                }
+            let msg_type = buf[0];
+            if msg_type != 0 { continue; }
 
-                // handshake received
-                let msg_type = buf[0];
-                if msg_type == 0 {
-                    frame_size = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
+            frame_size = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
+            frame_buf = vec![0u8; frame_size];
 
-                    let width = u32::from_be_bytes(buf[5..9].try_into().unwrap());
-                    let height = u32::from_be_bytes(buf[9..13].try_into().unwrap());
-                    let format = FrameFormat::from_bytes(buf[13..19].try_into().unwrap());
-                    let msg = RenderMsgType::Handshake(RenderType { width, height, format });
-                    tx_render.send(msg).unwrap();
-                    println!("Handshake processed");
+            let width = u32::from_be_bytes(buf[5..9].try_into().unwrap());
+            let height = u32::from_be_bytes(buf[9..13].try_into().unwrap());
+            let format = FrameFormat::from_bytes(buf[13..19].try_into().unwrap());
+            let msg = RenderMsgType::Handshake(RenderType { width, height, format });
+            tx_render.send(msg).unwrap();
+            println!("Handshake processed");
 
-                    continue;
-                }
+            clear_buf(&mut buf, &mut buf_len, 1450);
+            break;
+        }
+
+        // frame by frame
+        loop {
+
+            // reconstruct each frame
+            while frame_filled < frame_size {
+                read_buf(&mut buf, &mut buf_len, 1450).await;
 
                 // drop old frame
                 let timestamp = u128::from_be_bytes(buf[1..17].try_into().unwrap());
                 if timestamp > timestamp_cur {
                     timestamp_cur = timestamp;
-                    frame_buf.clear();
+                    frame_buf.fill(0);
                 }
 
                 // fill in frame
                 let piece = u32::from_be_bytes([&[0u8], &buf[17..20]].concat().try_into().unwrap());
                 let start_idx = piece as usize * 1430;
                 let end_idx = (start_idx + 1430).min(frame_size);
-                frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx)]);
+                frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx + 20)]);
+                frame_filled += 1450;
 
-                // clear buffer
-                (0..1450).for_each(|i| buf[i] = 0);
-                (1450..buf_len).for_each(|i| buf[i - 1450] = buf[i]);
-                buf_len -= 1450;
+                clear_buf(&mut buf, &mut buf_len, 1450);
             }
 
             // send to render channel
-            tx_render.send(RenderMsgType::Frame(frame_buf)).unwrap();
+            tx_render.send(RenderMsgType::Frame(frame_buf.clone())).unwrap();
+            frame_buf.fill(0);
             println!("Frame received");
         }
     };
