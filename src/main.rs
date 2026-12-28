@@ -72,8 +72,15 @@ async fn main() {
     }
 
     enum RenderMsgType {
-        Handshake { width: u32, height: u32, format: FrameFormat },
+        Handshake(RenderType),
         Frame(Vec<u8>)
+    }
+
+    #[derive(Clone, Copy)]
+    struct RenderType {
+        width: u32,
+        height: u32,
+        format: FrameFormat
     }
 
     // Blocking camera loop
@@ -154,7 +161,8 @@ async fn main() {
                     let width = u32::from_be_bytes(buf[5..9].try_into().unwrap());
                     let height = u32::from_be_bytes(buf[9..13].try_into().unwrap());
                     let format = FrameFormat::from_bytes(buf[1..5].try_into().unwrap());
-                    tx_render.send(RenderMsgType::Handshake { width, height, format }).unwrap();
+                    let msg = RenderMsgType::Handshake(RenderType { width, height, format });
+                    tx_render.send(msg).unwrap();
 
                     continue;
                 }
@@ -185,15 +193,19 @@ async fn main() {
 
     // Blocking render loop
     let blocking_render_loop = move || {
-        // let 
+        let mut render_type: Option<RenderType> = None;
 
         loop {
             match rx_render.recv().unwrap() {
-                RenderMsgType::Handshake { width, height, format } => {
-
-                }
+                RenderMsgType::Handshake(render_type_new) => { render_type = Some(render_type_new); }
                 RenderMsgType::Frame(frame_buf) => {
+                    let Some(render_type) = render_type else { continue; };
 
+                    let resolution = Resolution::new(render_type.width, render_type.height);
+                    let frame = Buffer::new(resolution, &frame_buf, render_type.format);
+
+                    let decoded = frame.decode_image::<RgbFormat>().unwrap();
+                    decoded.save("capture.png").unwrap();
                 }
             }
         }
