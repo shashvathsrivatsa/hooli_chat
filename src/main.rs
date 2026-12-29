@@ -45,7 +45,8 @@ async fn main() {
         camera.open_stream().unwrap();
 
         let formats = camera.compatible_camera_formats().unwrap();
-        println!("Available camera formats: {:?}", formats);
+        // let formats = camera.compatible_list_by_resolution(FrameFormat::MJPEG).unwrap();
+        std::fs::write("formats.txt", format!("{formats:#?}")).unwrap();
 
         let frame = camera.frame().unwrap();
         let frame_size = frame.buffer().len() as u32;
@@ -147,30 +148,23 @@ async fn main() {
                 let timestamp = u128::from_be_bytes(buf[1..17].try_into().unwrap());
                 writeln!(file, "{},{}", time(), timestamp).unwrap();
 
-                match timestamp.cmp(&timestamp_cur) {
+                // Stale frame - drop
+                if timestamp < timestamp_cur { continue; }
 
-                    // Stale frame - drop
-                    std::cmp::Ordering::Less => { continue; }
-
-                    // Newer frame - drop old buffer & update
-                    std::cmp::Ordering::Greater => {
-                        if timestamp > timestamp_cur {
-                            timestamp_cur = timestamp;
-                            frame_buf.fill(0);
-                            frame_filled = 0;
-                            println!("Frame dropped");
-                        }
-                    }
-
-                    // Current frame - fill in frame
-                    std::cmp::Ordering::Equal => {
-                        let piece = u32::from_be_bytes([0u8, buf[17], buf[18], buf[19]].try_into().unwrap());
-                        let start_idx = piece as usize * 1430;
-                        let end_idx = (start_idx + 1430).min(frame_size);
-                        frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx + 20)]);
-                        frame_filled += 1430;
-                    }
+                // Newer frame - drop old buffer & update
+                if timestamp > timestamp_cur {
+                    timestamp_cur = timestamp;
+                    frame_buf.fill(0);
+                    frame_filled = 0;
+                    println!("Frame dropped");
                 }
+
+                // Fill in frame
+                let piece = u32::from_be_bytes([0u8, buf[17], buf[18], buf[19]].try_into().unwrap());
+                let start_idx = piece as usize * 1430;
+                let end_idx = (start_idx + 1430).min(frame_size);
+                frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx + 20)]);
+                frame_filled += 1430;
             }
 
             // Send to render channel

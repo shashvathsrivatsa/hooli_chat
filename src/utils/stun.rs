@@ -10,6 +10,8 @@ async fn stun_addr() -> Result<std::net::SocketAddr, Error> {
 }
 
 pub async fn req_stun(socket: &UdpSocket) -> Result<SocketAddrV4, Error> {
+    println!("Requesting from stun...");
+
     let mut req = [0u8; 20];
     req[0] = 0x00;
     req[1] = 0x01;
@@ -62,5 +64,6 @@ pub async fn hit_stun(socket: &UdpSocket) {
     req[7] = 0x42;
     req[8..20].copy_from_slice(&random::<[u8; 12]>());
     socket.send_to(&req, stun_addr().await.unwrap()).await.unwrap();
+    println!("Hit stun (keepalive)");
 }
 
