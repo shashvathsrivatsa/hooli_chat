@@ -7,57 +7,8 @@ async fn main() {
     println!("Client started");
     let socket = UdpSocket::bind("0.0.0.0:0").await.unwrap();
 
-    // Hit STUN server
-    let udp_ip: SocketAddrV4 = req_stun(&socket).await.unwrap();
-    println!("Self IP: {:?}", udp_ip);
-
-    // Keep UDP socket open
-    let keepalive_token = CancellationToken::new();
-    let keepalive_token_clone = keepalive_token.clone();
-
-    let keepalive = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = keepalive_token_clone.cancelled() => { break; }
-                _ = tokio::time::sleep(Duration::from_secs(15)) => { hit_stun(&socket).await; }
-            };
-        }
-
-        socket
-    });
-
-    // Send UDP port to matchmaking server
-    let server_ip = "https://hooli-chat.onrender.com";
-
-    let res = reqwest::Client::new()
-        .post(format!("{}/connect", server_ip))
-        .json(&serde_json::json!({ "udpIp": udp_ip }))
-        .send()
-        .await.unwrap();
-
-    let json: Value = res.json().await.unwrap();
-    let peer: SocketAddrV4 = json["peer"].as_str().unwrap().parse().unwrap();
-    println!("Peer IP: {}", peer);
-
-    keepalive_token.cancel();
-    let socket = keepalive.await.unwrap();
-
-    // Connect peers
-    let mut buf = [0u8; 1024];
-    let msg: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
-
-    for i in 1..100 {
-        println!("Connection attempt {}", i);
-        socket.send_to(&msg, peer).await.unwrap();
-
-        tokio::select! {
-            _ = socket.recv_from(&mut buf) => { break; }
-            _ = tokio::time::sleep(Duration::from_secs(1)) => { hit_stun(&socket).await; }
-        };
-    }
-
-    // assert_eq!(&buf[..8], msg, "Failed to connect to peer");
-    println!("Connected to peer");
+    let peer: SocketAddrV4 = "192.168.0.182".parse().unwrap();
+    // let (peer, socket) = connect_public(socket).await;
 
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -77,11 +28,7 @@ async fn main() {
     }
 
     #[derive(Clone, Copy)]
-    struct RenderType {
-        width: u32,
-        height: u32,
-        format: FrameFormat
-    }
+    struct RenderType { width: u32, height: u32, format: FrameFormat }
 
     let mut buf = [0u8; 16_384];
 
@@ -90,7 +37,6 @@ async fn main() {
             let (read, _) = reader.recv_from(&mut buf[*buf_len..]).await.unwrap();
             if read == 0 { continue; }
             *buf_len += read;
-            println!("Bytes received: {read}");
         }
     };
 
@@ -151,10 +97,12 @@ async fn main() {
                     }
 
                     println!("Camera frame sent");
+                    std::fs::write("buffer", format!("{buffer:#?}")).unwrap();
                 }
             }
         }
     };
+
 
     // Async recv loop
     let async_recv_loop = async move {
@@ -198,10 +146,11 @@ async fn main() {
                 if timestamp > timestamp_cur {
                     timestamp_cur = timestamp;
                     frame_buf.fill(0);
+                    frame_filled = 0;
                 }
 
                 // fill in frame
-                let piece = u32::from_be_bytes([&[0u8], &buf[17..20]].concat().try_into().unwrap());
+                let piece = u32::from_be_bytes([0u8, buf[17], buf[18], buf[19]].try_into().unwrap());
                 let start_idx = piece as usize * 1430;
                 let end_idx = (start_idx + 1430).min(frame_size);
                 frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx + 20)]);
@@ -212,7 +161,9 @@ async fn main() {
 
             // send to render channel
             tx_render.send(RenderMsgType::Frame(frame_buf.clone())).unwrap();
+            std::fs::write("buffer", format!("{:#?}", frame_buf.clone())).unwrap();
             frame_buf.fill(0);
+            frame_filled = 0;
             println!("Frame received");
         }
     };
