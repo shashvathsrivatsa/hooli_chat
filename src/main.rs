@@ -136,6 +136,7 @@ async fn main() {
                     timestamp_cur = timestamp;
                     frame_buf.fill(0);
                     frame_filled = 0;
+                    println!("Frame dropped");
                 }
 
                 // fill in frame
@@ -144,7 +145,6 @@ async fn main() {
                 let end_idx = (start_idx + 1430).min(frame_size);
                 frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx + 20)]);
                 frame_filled += 1430;
-                println!("{:>7}/{}", frame_filled.separate_with_commas(), frame_size.separate_with_commas());
             }
 
             // send to render channel
