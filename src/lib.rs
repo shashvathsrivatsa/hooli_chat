@@ -8,6 +8,9 @@ pub use utils::*;
 pub mod hole_punch;
 pub use hole_punch::*;
 
+pub mod compression;
+pub use compression::*;
+
 // Std
 pub use std::{
     net::{ Ipv4Addr, SocketAddr, SocketAddrV4 },

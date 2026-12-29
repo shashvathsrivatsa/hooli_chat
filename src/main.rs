@@ -13,20 +13,12 @@ async fn main() {
     let writer = Arc::new(socket);
     let reader = writer.clone();
     let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<CameraMsgType>(16);
-    let (tx_render, rx_render) = std::sync::mpsc::channel::<RenderMsgType>();
+    let (tx_render, rx_render) = std::sync::mpsc::channel::<Vec<u8>>();
 
     enum CameraMsgType {
-        Handshake { frame_size: u32, resolution: Resolution, format: FrameFormat },
+        Init(Resolution),
         Frame(Buffer)
     }
-
-    enum RenderMsgType {
-        Handshake(RenderType),
-        Frame(Vec<u8>)
-    }
-
-    #[derive(Clone, Copy)]
-    struct RenderType { width: u32, height: u32, format: FrameFormat }
 
     let mut buf = [0u8; 1450];
 
@@ -44,15 +36,9 @@ async fn main() {
         let mut camera = Camera::new(index, requested).unwrap();
         camera.open_stream().unwrap();
 
-        let formats = camera.compatible_camera_formats().unwrap();
-        // let formats = camera.compatible_list_by_resolution(FrameFormat::MJPEG).unwrap();
-        std::fs::write("formats.txt", format!("{formats:#?}")).unwrap();
-
         let frame = camera.frame().unwrap();
-        let frame_size = frame.buffer().len() as u32;
         let resolution = frame.resolution();
-        let format = frame.source_frame_format();
-        tx_camera.blocking_send(CameraMsgType::Handshake { frame_size, resolution, format }).unwrap();
+        tx_camera.blocking_send(CameraMsgType::Init(resolution)).unwrap();
 
         loop {
             let frame = camera.frame().unwrap();
@@ -63,73 +49,51 @@ async fn main() {
 
     // —— Async send loop ————————————————————————————————————————————————————————————————
     let async_send_loop = async move {
-        while let Some(camera_msg) = rx_camera.recv().await {
-            match camera_msg {
-                CameraMsgType::Handshake { frame_size, resolution, format } => {
-                    let mut msg = [0u8; 1450];
-                    msg[0] = 0;                                                        // Msg type - handshake
-                    msg[1..5].copy_from_slice(&frame_size.to_be_bytes());              // Frame size
-                    msg[5..9].copy_from_slice(&resolution.width_x.to_be_bytes());      // Width
-                    msg[9..13].copy_from_slice(&resolution.height_y.to_be_bytes());    // Height
-                    msg[13..19].copy_from_slice(&format.to_bytes());                   // Format
-                    writer.send_to(&msg, peer).await.unwrap();
-                    println!("Handshake sent");
-                }
-                CameraMsgType::Frame(frame) => {
-                    let timestamp: u128 = frame.capture_timestamp().unwrap().as_millis();
-                    let buffer = frame.buffer();
 
-                    for (i, chunk) in buffer.chunks(1430).enumerate() {
-                        let mut msg = [0u8; 1450];
-                        msg[0] = 1;                                                     // Msg type - piece
-                        msg[1..17].copy_from_slice(&timestamp.to_be_bytes());           // Timestamp
-                        msg[17..20].copy_from_slice(&(i as u32).to_be_bytes()[1..]);    // Piece
-                        msg[20..(20 + chunk.len())].copy_from_slice(chunk);             // Payload - frame bytes
-                        writer.send_to(&msg, peer).await.unwrap();
-                    }
-
-                    println!("Frame sent");
-                    std::fs::write("buffer", format!("{buffer:#?}")).unwrap();
-                }
+        // Wait for camera initialization
+        let resolution = loop {
+            match rx_camera.recv().await {
+                Some(CameraMsgType::Init(resolution)) => break resolution,
+                _ => {}
             }
+        };
+
+        // Stream frames
+        while let Some(camera_msg) = rx_camera.recv().await {
+            let CameraMsgType::Frame(frame) = camera_msg else { continue; };
+            let timestamp: u128 = frame.capture_timestamp().unwrap().as_millis();
+            let pixels = frame.decode_image::<RgbFormat>().unwrap().into_raw();
+            let compressed = simple_compress(resolution, &pixels);
+
+            for (i, chunk) in compressed.chunks(1430).enumerate() {
+                let mut msg = [0u8; 1450];
+                msg[0..8].copy_from_slice(&(timestamp as u64).to_be_bytes());            // Timestamp
+                msg[8..12].copy_from_slice(&(compressed.len() as u32).to_be_bytes());    // Frame len
+                msg[12..16].copy_from_slice(&(i as u32 * 1430).to_be_bytes());           // Offset 
+                msg[16..20].copy_from_slice(&(chunk.len() as u32).to_be_bytes());        // Len
+                msg[20..(20 + chunk.len())].copy_from_slice(chunk);                      // Payload - frame bytes
+                writer.send_to(&msg, peer).await.unwrap();
+            }
+
+            println!("Frame sent");
         }
     };
 
 
     // —— Async recv loop ————————————————————————————————————————————————————————————————
     let async_recv_loop = async move {
-        let frame_size;
-
-        let mut timestamp_cur = 0;
-        let mut frame_buf: Vec<u8>;
+        let mut frame_timestamp = 0;
+        let mut frame_len = usize::MAX;
+        let mut frame_buf: Vec<u8> = vec![];
         let mut frame_filled = 0;
 
-        // Until handshake received
-        loop {
-            read_buf(&mut buf).await;
-
-            let msg_type = buf[0];
-            if msg_type != 0 { continue; }
-
-            frame_size = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
-            frame_buf = vec![0u8; frame_size];
-
-            let width = u32::from_be_bytes(buf[5..9].try_into().unwrap());
-            let height = u32::from_be_bytes(buf[9..13].try_into().unwrap());
-            let format = FrameFormat::from_bytes(buf[13..19].try_into().unwrap());
-            let msg = RenderMsgType::Handshake(RenderType { width, height, format });
-            tx_render.send(msg).unwrap();
-            println!("Handshake received");
-
-            break;
-        }
-
-        // TEMP //
+        //----------TEMP----------//
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open("out.csv")
             .unwrap();
+
         writeln!(file, "time,received").unwrap();
 
         let time = || -> u128 {
@@ -138,62 +102,64 @@ async fn main() {
                 .unwrap()
                 .as_millis()
         };
+        //------------------------//
 
-        // Frame by frame
+        // Process frames
         loop {
 
-            // Reconstruct each frame
-            while frame_filled < frame_size {
+            // Reconstruct one frame
+            while frame_filled < frame_len {
                 read_buf(&mut buf).await;
-                let timestamp = u128::from_be_bytes(buf[1..17].try_into().unwrap());
+                let timestamp = u64::from_be_bytes(buf[0..8].try_into().unwrap());
+                let offset = u32::from_be_bytes(buf[12..16].try_into().unwrap()) as usize;
+                let len = u32::from_be_bytes(buf[16..20].try_into().unwrap()) as usize;
+
                 writeln!(file, "{},{}", time(), timestamp).unwrap();
 
-                // Stale frame - drop
-                if timestamp < timestamp_cur { continue; }
-
                 // Newer frame - drop old buffer & update
-                if timestamp > timestamp_cur {
-                    timestamp_cur = timestamp;
-                    frame_buf.fill(0);
-                    frame_filled = 0;
+                if timestamp > frame_timestamp {
+                    frame_timestamp = timestamp;
+                    frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
                     println!("Frame dropped");
                 }
 
+                // Initialize frame buffer
+                if frame_len == usize::MAX {
+                    frame_len = u32::from_be_bytes(buf[8..12].try_into().unwrap()) as usize;
+                    frame_buf.resize(frame_len, 0);
+                }
+
                 // Fill in frame
-                let piece = u32::from_be_bytes([0u8, buf[17], buf[18], buf[19]].try_into().unwrap());
-                let start_idx = piece as usize * 1430;
-                let end_idx = (start_idx + 1430).min(frame_size);
-                frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx + 20)]);
-                frame_filled += 1430;
+                frame_buf[offset..(offset + len)].copy_from_slice(&buf[20..(20 + len)]);
+                frame_filled += len;
             }
 
             // Send to render channel
-            tx_render.send(RenderMsgType::Frame(frame_buf.clone())).unwrap();
-            std::fs::write("buffer", format!("{:#?}", frame_buf.clone())).unwrap();
-            frame_buf.fill(0);
-            frame_filled = 0;
+            tx_render.send(frame_buf.clone()).unwrap();
+            frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
             println!("Frame received");
         }
     };
 
     // —— Blocking render loop ———————————————————————————————————————————————————————————
     let blocking_render_loop = move || {
-        let mut render_type: Option<RenderType> = None;
-
         loop {
-            match rx_render.recv().unwrap() {
-                RenderMsgType::Handshake(render_type_new) => { render_type = Some(render_type_new); }
-                RenderMsgType::Frame(frame_buf) => {
-                    let Some(render_type) = render_type else { continue; };
+            let frame = rx_render.recv().unwrap();
 
-                    let resolution = Resolution::new(render_type.width, render_type.height);
-                    let frame = Buffer::new(resolution, &frame_buf, render_type.format);
+            //----------TEMP----------//
+            std::fs::remove_dir("frames").unwrap();
+            std::fs::create_dir("frames").unwrap();
 
-                    let decoded = frame.decode_image::<RgbFormat>().unwrap();
-                    decoded.save("capture.png").unwrap();
-                    println!("Frame saved to disk");
-                }
-            }
+            let time = || -> u128 {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+            };
+            //------------------------//
+
+            std::fs::write(format!("capture-{}.jpg", time()), frame).unwrap();
+            println!("Frame saved to disk");
         }
     };
 

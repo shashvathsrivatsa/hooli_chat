@@ -799,6 +799,7 @@ dependencies = [
  "anyhow",
  "http",
  "image",
+ "mozjpeg",
  "nokhwa",
  "rand 0.10.5",
  "reqwest",
