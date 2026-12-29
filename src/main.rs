@@ -5,10 +5,10 @@ use hooli_chat::*;
 #[tokio::main]
 async fn main() {
     println!("Client started");
-    let socket = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+    let socket = UdpSocket::bind("0.0.0.0:6767").await.unwrap();
 
-    let peer: SocketAddrV4 = "192.168.0.182".parse().unwrap();
-    // let (peer, socket) = connect_public(socket).await;
+    // let peer: SocketAddrV4 = "192.168.0.182:6767".parse().unwrap();
+    let (peer, socket) = connect_public(socket).await;
 
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -36,6 +36,7 @@ async fn main() {
         while *buf_len < desired_bytes {
             let (read, _) = reader.recv_from(&mut buf[*buf_len..]).await.unwrap();
             if read == 0 { continue; }
+            println!("    Read {} bytes", read);
             *buf_len += read;
         }
     };
@@ -154,7 +155,7 @@ async fn main() {
                 let start_idx = piece as usize * 1430;
                 let end_idx = (start_idx + 1430).min(frame_size);
                 frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx + 20)]);
-                frame_filled += 1450;
+                frame_filled += 1430;
 
                 clear_buf(&mut buf, &mut buf_len, 1450);
             }

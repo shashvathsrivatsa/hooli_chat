@@ -39,6 +39,10 @@ pub async fn req_stun(socket: &UdpSocket) -> Result<SocketAddrV4, Error> {
             ];
 
             let addr  = SocketAddrV4::new(Ipv4Addr::from(ip), port);
+
+            // Drain the socket
+            std::thread::sleep(std::time::Duration::from_secs(1));
+
             return Ok(addr)
         }
         i += 4 + attr_len;
