@@ -5,6 +5,7 @@
 /target
 
 # Residuals
-buffer
+out
 *.png
+buffer
 

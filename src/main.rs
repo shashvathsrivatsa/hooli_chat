@@ -10,8 +10,6 @@ async fn main() {
     // let peer: SocketAddrV4 = "192.168.0.182:6767".parse().unwrap();
     let (peer, socket) = connect_public(socket).await;
 
-    ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
     let writer = Arc::new(socket);
     let reader = writer.clone();
     let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<CameraMsgType>(16);
@@ -35,7 +33,7 @@ async fn main() {
     let read_buf = async move |buf: &mut [u8]| {
         loop {
             let (read, addr) = reader.recv_from(buf).await.unwrap();
-            if read != 0 && addr == SocketAddr::V4(peer) { return; }
+            if read == 1450 && addr == SocketAddr::V4(peer) { return; }
         }
     };
 
@@ -146,6 +144,7 @@ async fn main() {
                 let end_idx = (start_idx + 1430).min(frame_size);
                 frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx + 20)]);
                 frame_filled += 1430;
+                println!("{:>7}/{}", frame_filled.separate_with_commas(), frame_size.separate_with_commas());
             }
 
             // send to render channel
