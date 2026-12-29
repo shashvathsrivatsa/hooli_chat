@@ -10,7 +10,7 @@ pub use hole_punch::*;
 
 // Std
 pub use std::{
-    net::{ Ipv4Addr, SocketAddrV4 },
+    net::{ Ipv4Addr, SocketAddr, SocketAddrV4 },
     time::Duration,
     sync::Arc,
 };

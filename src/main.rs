@@ -30,21 +30,13 @@ async fn main() {
     #[derive(Clone, Copy)]
     struct RenderType { width: u32, height: u32, format: FrameFormat }
 
-    let mut buf = [0u8; 16_384];
+    let mut buf = [0u8; 1450];
 
-    let read_buf = async move |buf: &mut [u8], buf_len: &mut usize, desired_bytes: usize| {
-        while *buf_len < desired_bytes {
-            let (read, _) = reader.recv_from(&mut buf[*buf_len..]).await.unwrap();
-            if read == 0 { continue; }
-            println!("    Read {} bytes", read);
-            *buf_len += read;
+    let read_buf = async move |buf: &mut [u8]| {
+        loop {
+            let (read, addr) = reader.recv_from(buf).await.unwrap();
+            if read != 0 && addr == SocketAddr::V4(peer) { return; }
         }
-    };
-
-    let clear_buf = |buf: &mut [u8], buf_len: &mut usize, bytes_used: usize| {
-        (0..bytes_used).for_each(|i| buf[i] = 0);
-        (bytes_used..*buf_len).for_each(|i| buf[i - bytes_used] = buf[i]);
-        *buf_len -= bytes_used;
     };
 
     // Blocking camera loop
@@ -107,7 +99,6 @@ async fn main() {
 
     // Async recv loop
     let async_recv_loop = async move {
-        let mut buf_len = 0;
         let frame_size;
 
         let mut timestamp_cur = 0;
@@ -116,7 +107,7 @@ async fn main() {
 
         // until handshake received
         loop {
-            read_buf(&mut buf, &mut buf_len, 1450).await;
+            read_buf(&mut buf).await;
 
             let msg_type = buf[0];
             if msg_type != 0 { continue; }
@@ -131,7 +122,6 @@ async fn main() {
             tx_render.send(msg).unwrap();
             println!("Handshake processed");
 
-            clear_buf(&mut buf, &mut buf_len, 1450);
             break;
         }
 
@@ -140,7 +130,7 @@ async fn main() {
 
             // reconstruct each frame
             while frame_filled < frame_size {
-                read_buf(&mut buf, &mut buf_len, 1450).await;
+                read_buf(&mut buf).await;
 
                 // drop old frame
                 let timestamp = u128::from_be_bytes(buf[1..17].try_into().unwrap());
@@ -156,8 +146,6 @@ async fn main() {
                 let end_idx = (start_idx + 1430).min(frame_size);
                 frame_buf[start_idx..end_idx].copy_from_slice(&buf[20..(end_idx - start_idx + 20)]);
                 frame_filled += 1430;
-
-                clear_buf(&mut buf, &mut buf_len, 1450);
             }
 
             // send to render channel

@@ -1,2 +1,10 @@
-/target
+# BS
 .DS_Store
+
+# Compiled
+/target
+
+# Residuals
+buffer
+*.png
+
