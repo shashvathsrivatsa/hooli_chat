@@ -1,17 +1,33 @@
 use crate::*;
+use turbojpeg::{ Image, PixelFormat, Subsamp };
 
 // ——— Simple Compression —————————————————————————————————————————————————————————————————————————————————————————————
 
-pub fn simple_compress(frame: &Buffer, quality: f32) -> Vec<u8> {
-    let pixels = frame.decode_image::<RgbFormat>().unwrap().into_raw();
-    let resolution = frame.resolution();
-
-    let mut comp = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
-    comp.set_size(resolution.width_x as usize, resolution.height_y as usize);
-    comp.set_quality(quality);
-
-    let mut comp = comp.start_compress(Vec::new()).unwrap();
-    comp.write_scanlines(&pixels[..]).unwrap();
-    comp.finish().unwrap()
+pub struct SimpleCompressor {
+    compressor: turbojpeg::Compressor
 }
 
+impl SimpleCompressor {
+    pub fn new(quality: i32) -> Self {
+        let mut compressor = turbojpeg::Compressor::new().unwrap();
+        compressor.set_quality(quality).unwrap();
+        compressor.set_subsamp(Subsamp::Sub2x2).unwrap();
+
+        Self { compressor }
+    }
+
+    pub fn compress(&mut self, frame: &Buffer) -> Vec<u8> {
+        let pixels = frame.decode_image::<RgbFormat>().unwrap().into_raw();
+        let resolution = frame.resolution();
+
+        let image = Image {
+            pixels: pixels.as_slice(),
+            width: resolution.width_x as usize,
+            pitch: resolution.width_x as usize * 3,
+            height: resolution.height_y as usize,
+            format: PixelFormat::RGB,
+        };
+
+        self.compressor.compress_to_vec(image).unwrap()
+    }
+}

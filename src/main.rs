@@ -2,7 +2,7 @@ use hooli_chat::*;
 
 // ——— Main ———————————————————————————————————————————————————————————————————————————————————————————————————————————
 
-const INITIAL_QUALITY: f32 = 60.0;
+const INITIAL_QUALITY: i32 = 60;
 
 #[tokio::main]
 async fn main() {
@@ -34,7 +34,7 @@ async fn main() {
                     NokhwaError::OpenDeviceError(..) => "could not open camera",
                     _ => &format!("{e}")
                 };
-                println!("\x1b[31mCamera loop stopped - {why}\x1b[0m");
+                eprintln!("\x1b[1;31mCamera loop stopped - {why}\x1b[0m");
                 return;
             }
         };
@@ -43,6 +43,7 @@ async fn main() {
 
         loop {
             let frame = camera.frame().unwrap();
+            if tx_camera.capacity() != tx_camera.max_capacity() { eprintln!("\x1b[1;31mCOMPRESSOR STILL WORKING\x1b[0m"); };
             tx_camera.blocking_send(frame).unwrap();
             println!("Frame processed from camera");
         }
@@ -53,11 +54,12 @@ async fn main() {
 
         // Dynamic compression
         let quality = INITIAL_QUALITY;
+        let mut compressor = SimpleCompressor::new(quality);
 
         // Stream frames
         while let Some(frame) = rx_camera.recv().await {
             let timestamp: u128 = frame.capture_timestamp().unwrap().as_millis();
-            let compressed = simple_compress(&frame, quality);
+            let compressed = compressor.compress(&frame);
 
             for (i, chunk) in compressed.chunks(1430).enumerate() {
                 let mut msg = [0u8; 1450];
@@ -73,7 +75,7 @@ async fn main() {
         }
 
         // Closed
-        println!("\x1b[31mStreaming loop stopped\x1b[0m");
+        eprintln!("\x1b[1;31mStreaming loop stopped\x1b[0m");
     };
 
 
@@ -84,18 +86,20 @@ async fn main() {
         let mut frame_buf: Vec<u8> = vec![];
         let mut frame_filled = 0;
 
+        let _ = std::fs::remove_file("out.csv");
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open("out.csv")
             .unwrap();
-        writeln!(file, "time,received").unwrap();
 
-        let time = || -> u128 {
+        writeln!(file, "time,received,delay").unwrap();
+
+        let time = || -> u64 {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_millis()
+                .as_millis() as u64
         };
 
         // Process frames
@@ -108,11 +112,15 @@ async fn main() {
                 let offset = u32::from_be_bytes(buf[12..16].try_into().unwrap()) as usize;
                 let len = u32::from_be_bytes(buf[16..20].try_into().unwrap()) as usize;
 
-                writeln!(file, "{},{}", time(), timestamp).unwrap();
+                let t = time();
+                writeln!(file, "{},{},{}", t, timestamp, t - timestamp).unwrap();
+
+                // Older frame - near impossible but log if does
+                if timestamp < frame_timestamp { eprintln!("\x1b[1;33mFrame dropped\x1b[0m"); continue; }
 
                 // Newer frame - drop old frame
                 if timestamp > frame_timestamp {
-                    if frame_filled != 0 { println!("\x1b[31mFrame dropped\x1b[0m"); }
+                    if frame_filled != 0 { eprintln!("\x1b[1;31mFrame dropped\x1b[0m"); }
                     frame_timestamp = timestamp;
                     frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
                 }
