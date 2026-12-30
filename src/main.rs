@@ -2,6 +2,8 @@ use hooli_chat::*;
 
 // ——— Main ———————————————————————————————————————————————————————————————————————————————————————————————————————————
 
+const INITIAL_QUALITY: f32 = 60.0;
+
 #[tokio::main]
 async fn main() {
     println!("Client started");
@@ -39,10 +41,13 @@ async fn main() {
     // —— Async send loop ————————————————————————————————————————————————————————————————
     let async_send_loop = async move {
 
+        // Dynamic compression
+        let mut quality = INITIAL_QUALITY;
+
         // Stream frames
         while let Some(frame) = rx_camera.recv().await {
             let timestamp: u128 = frame.capture_timestamp().unwrap().as_millis();
-            let compressed = simple_compress(&frame);
+            let compressed = simple_compress(&frame, quality);
 
             for (i, chunk) in compressed.chunks(1430).enumerate() {
                 let mut msg = [0u8; 1450];
