@@ -2,6 +2,7 @@
 name = "hooli_chat"
 version = "0.1.0"
 edition = "2024"
+default-run = "hooli_chat"
 
 [dependencies]
 anyhow = "1.0.105"

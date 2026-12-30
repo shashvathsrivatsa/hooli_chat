@@ -11,8 +11,7 @@ async fn main() {
     let writer = Arc::new(socket);
     let reader = writer.clone();
 
-    enum CameraMsgType { Init(Resolution), Frame(Buffer) }
-    let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<CameraMsgType>(16);
+    let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<Buffer>(16);
     let (tx_render, rx_render) = std::sync::mpsc::channel::<Vec<u8>>();
 
     let mut buf = [0u8; 1450];
@@ -30,13 +29,9 @@ async fn main() {
         let mut camera = Camera::new(index, requested).unwrap();
         camera.open_stream().unwrap();
 
-        let frame = camera.frame().unwrap();
-        let resolution = frame.resolution();
-        tx_camera.blocking_send(CameraMsgType::Init(resolution)).unwrap();
-
         loop {
             let frame = camera.frame().unwrap();
-            tx_camera.blocking_send(CameraMsgType::Frame(frame)).unwrap();
+            tx_camera.blocking_send(frame).unwrap();
             println!("Frame processed from camera");
         }
     };
@@ -44,20 +39,10 @@ async fn main() {
     // —— Async send loop ————————————————————————————————————————————————————————————————
     let async_send_loop = async move {
 
-        // Wait for camera initialization
-        let resolution = loop {
-            match rx_camera.recv().await {
-                Some(CameraMsgType::Init(resolution)) => break resolution,
-                _ => {}
-            }
-        };
-
         // Stream frames
-        while let Some(camera_msg) = rx_camera.recv().await {
-            let CameraMsgType::Frame(frame) = camera_msg else { continue; };
+        while let Some(frame) = rx_camera.recv().await {
             let timestamp: u128 = frame.capture_timestamp().unwrap().as_millis();
-            let pixels = frame.decode_image::<RgbFormat>().unwrap().into_raw();
-            let compressed = simple_compress(resolution, &pixels);
+            let compressed = simple_compress(&frame);
 
             for (i, chunk) in compressed.chunks(1430).enumerate() {
                 let mut msg = [0u8; 1450];
