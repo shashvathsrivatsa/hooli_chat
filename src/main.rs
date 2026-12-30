@@ -8,28 +8,28 @@ const INITIAL_QUALITY: f32 = 60.0;
 async fn main() {
     println!("Client started");
     let socket = UdpSocket::bind("0.0.0.0:6767").await.unwrap();
-    let (peer, socket) = connect_public(socket).await;
+    let peer = connect_public(&socket).await;
 
-    let writer = Arc::new(socket);
-    let reader = writer.clone();
+    let socket_1 = Arc::new(socket);
+    let socket_2 = socket_1.clone();
     let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<Buffer>(16);
     let (tx_render, rx_render) = std::sync::mpsc::channel::<Vec<u8>>();
 
     let mut buf = [0u8; 1450];
-    let read_buf = async move |buf: &mut [u8]| {
+    let read_buf = async move |socket: &Arc<UdpSocket>, buf: &mut [u8]| {
         loop {
-            let (read, addr) = reader.recv_from(buf).await.unwrap();
+            let (read, addr) = socket.recv_from(buf).await.unwrap();
             if read == 1450 && addr == peer { return; }
         }
     };
 
-    // —— Blocking camera loop ———————————————————————————————————————————————————————————
+    // —— Camera loop ————————————————————————————————————————————————————————————————————
     let blocking_camera_loop = move || {
         let index = CameraIndex::Index(0);
         let requested = RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestResolution);
         let mut camera = match Camera::new(index, requested) {
             Ok(camera) => camera,
-            Err(e) => { println!("\x1b[31mCamera error: {e}\x1b[0m"); return; }
+            Err(e) => { println!("\x1b[31mCamera error: {e}\nCamera loop stopped\x1b[0m"); return; }
         };
 
         camera.open_stream().unwrap();
@@ -41,7 +41,7 @@ async fn main() {
         }
     };
 
-    // —— Async send loop ————————————————————————————————————————————————————————————————
+    // —— Streaming loop —————————————————————————————————————————————————————————————————
     let async_send_loop = async move {
 
         // Dynamic compression
@@ -59,18 +59,18 @@ async fn main() {
                 msg[12..16].copy_from_slice(&(i as u32 * 1430).to_be_bytes());           // Offset 
                 msg[16..20].copy_from_slice(&(chunk.len() as u32).to_be_bytes());        // Len
                 msg[20..(20 + chunk.len())].copy_from_slice(chunk);                      // Payload - frame bytes
-                writer.send_to(&msg, peer).await.unwrap();
+                socket_1.send_to(&msg, peer).await.unwrap();
             }
 
             println!("Frame sent");
         }
 
         // Closed
-        println!("\x1b[31mCamera channel closed\x1b[0m");
+        println!("\x1b[31mStreaming loop stopped\x1b[0m");
     };
 
 
-    // —— Async recv loop ————————————————————————————————————————————————————————————————
+    // —— Receiving loop —————————————————————————————————————————————————————————————————
     let async_recv_loop = async move {
         let mut frame_timestamp = 0;
         let mut frame_len = usize::MAX;
@@ -82,14 +82,14 @@ async fn main() {
 
             // Reconstruct one frame
             while frame_filled < frame_len {
-                read_buf(&mut buf).await;
+                read_buf(&socket_2, &mut buf).await;
                 let timestamp = u64::from_be_bytes(buf[0..8].try_into().unwrap());
                 let offset = u32::from_be_bytes(buf[12..16].try_into().unwrap()) as usize;
                 let len = u32::from_be_bytes(buf[16..20].try_into().unwrap()) as usize;
 
                 // Newer frame - drop old frame
                 if timestamp > frame_timestamp {
-                    if frame_filled != 0 { println!("Frame dropped"); }
+                    if frame_filled != 0 { println!("\x1b[31mFrame dropped\x1b[0m"); }
                     frame_timestamp = timestamp;
                     frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
                 }
@@ -112,7 +112,7 @@ async fn main() {
         }
     };
 
-    // —— Blocking render loop ———————————————————————————————————————————————————————————
+    // —— Render loop ————————————————————————————————————————————————————————————————————
     let blocking_render_loop = move || {
         let _ = std::fs::remove_dir_all("frames");
         std::fs::create_dir_all("frames").unwrap();

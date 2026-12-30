@@ -2,42 +2,39 @@ use crate::*;
 
 // ——— Hole Punch —————————————————————————————————————————————————————————————————————————————————————————————————————
 
-pub async fn connect_public(socket: UdpSocket) -> (SocketAddr, UdpSocket) {
+pub async fn connect_public(socket: &UdpSocket) -> SocketAddr {
 
     // Hit STUN server
     let udp_ip: SocketAddrV4 = req_stun(&socket).await.unwrap();
     println!("Self IP: {:?}", udp_ip);
 
     // Keep UDP socket open
-    let keepalive_token = CancellationToken::new();
-    let keepalive_token_clone = keepalive_token.clone();
-
-    let keepalive = tokio::spawn(async move {
+    let keepalive = async move {
         loop {
-            tokio::select! {
-                _ = keepalive_token_clone.cancelled() => { break; }
-                _ = tokio::time::sleep(Duration::from_secs(15)) => { hit_stun(&socket).await; }
-            };
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            hit_stun(&socket).await;
         }
-
-        socket
-    });
+    };
 
     // Send UDP port to matchmaking server
-    let server_ip = "https://hooli-chat.onrender.com";
+    let matchmaker = async move {
+        let server_ip = "https://hooli-chat.onrender.com";
 
-    let res = reqwest::Client::new()
-        .post(format!("{}/connect", server_ip))
-        .json(&serde_json::json!({ "udpIp": udp_ip }))
-        .send()
-        .await.unwrap();
+        let res = reqwest::Client::new()
+            .post(format!("{}/connect", server_ip))
+            .json(&serde_json::json!({ "udpIp": udp_ip }))
+            .send()
+            .await.unwrap();
 
-    let json: Value = res.json().await.unwrap();
-    let peer: SocketAddr = json["peer"].as_str().unwrap().parse().unwrap();
-    println!("Peer IP: {}", peer);
+        let json: Value = res.json().await.unwrap();
+        json["peer"].as_str().unwrap().parse::<SocketAddr>().unwrap()
+    };
 
-    keepalive_token.cancel();
-    let socket = keepalive.await.unwrap();
+    // Start both
+    let peer = tokio::select! {
+        _ = keepalive => unreachable!(),
+        peer = matchmaker => peer,
+    };
 
     // Connect peers
     let mut buf = [0u8; 1024];
@@ -48,13 +45,12 @@ pub async fn connect_public(socket: UdpSocket) -> (SocketAddr, UdpSocket) {
         socket.send_to(&msg, peer).await.unwrap();
 
         tokio::select! {
-            _ = socket.recv_from(&mut buf) => { break; }
+            Ok((_, addr)) = socket.recv_from(&mut buf) => { if addr == peer { break; } }
             _ = tokio::time::sleep(Duration::from_secs(1)) => { hit_stun(&socket).await; }
         };
     }
 
-    // assert_eq!(&buf[..8], msg, "Failed to connect to peer");
     println!("Connected to peer");
-    (peer, socket)
+    peer
 }
 
