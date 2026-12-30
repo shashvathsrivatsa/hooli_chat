@@ -84,6 +84,20 @@ async fn main() {
         let mut frame_buf: Vec<u8> = vec![];
         let mut frame_filled = 0;
 
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("out.csv")
+            .unwrap();
+        writeln!(file, "time,received").unwrap();
+
+        let time = || -> u128 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        };
+
         // Process frames
         loop {
 
@@ -93,6 +107,8 @@ async fn main() {
                 let timestamp = u64::from_be_bytes(buf[0..8].try_into().unwrap());
                 let offset = u32::from_be_bytes(buf[12..16].try_into().unwrap()) as usize;
                 let len = u32::from_be_bytes(buf[16..20].try_into().unwrap()) as usize;
+
+                writeln!(file, "{},{}", time(), timestamp).unwrap();
 
                 // Newer frame - drop old frame
                 if timestamp > frame_timestamp {
