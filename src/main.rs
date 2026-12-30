@@ -14,6 +14,7 @@ async fn main() {
     let socket_1 = Arc::new(socket);
     let socket_2 = socket_1.clone();
     let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<Buffer>(16);
+    let (tx_metrics, mut rx_metrics) = tokio::sync::mpsc::channel::<f32>(16);
     let (tx_render, rx_render) = std::sync::mpsc::channel::<Vec<u8>>();
 
     let mut buf = [0u8; 1450];
@@ -62,17 +63,22 @@ async fn main() {
 
         // Stream frames
         while let Some(frame) = rx_camera.recv().await {
+            if let Ok(packet_loss) = rx_metrics.try_recv() {
+                println!("GOING TO DYNAMICALLY UPDATE QUALITY LATER WITH: {packet_loss}");
+            }
+
             let timestamp: u128 = frame.capture_timestamp().unwrap().as_millis();
             let compressed = compressor.compress(&frame);
 
-            for (i, chunk) in compressed.chunks(1426).enumerate() {
+            for (i, chunk) in compressed.chunks(1425).enumerate() {
                 let mut msg = [0u8; 1450];
-                msg[0..8].copy_from_slice(&(timestamp as u64).to_be_bytes());            // Timestamp
-                msg[8..12].copy_from_slice(&(compressed.len() as u32).to_be_bytes());    // Frame len
-                msg[12..16].copy_from_slice(&(i as u32 * 1426).to_be_bytes());           // Offset 
-                msg[16..20].copy_from_slice(&(chunk.len() as u32).to_be_bytes());        // Len
-                msg[20..24].copy_from_slice(&packet_idx.to_be_bytes());                  // Packet idx
-                msg[24..(24 + chunk.len())].copy_from_slice(chunk);                      // Payload - frame bytes
+                msg[0] = 1;                                                              // Msg type - piece
+                msg[1..9].copy_from_slice(&(timestamp as u64).to_be_bytes());            // Timestamp
+                msg[9..13].copy_from_slice(&(compressed.len() as u32).to_be_bytes());    // Frame len
+                msg[13..17].copy_from_slice(&(i as u32 * 1425).to_be_bytes());           // Offset 
+                msg[17..21].copy_from_slice(&(chunk.len() as u32).to_be_bytes());        // Len
+                msg[21..25].copy_from_slice(&packet_idx.to_be_bytes());                  // Packet idx
+                msg[25..(25 + chunk.len())].copy_from_slice(chunk);                      // Payload - frame bytes
                 socket_1.send_to(&msg, peer).await.unwrap();
 
                 packet_idx += 1;
@@ -88,6 +94,8 @@ async fn main() {
 
     // —— Receiving loop —————————————————————————————————————————————————————————————————
     let async_recv_loop = async move {
+
+        // Frame bufer
         let mut frame_timestamp = 0;
         let mut frame_len = usize::MAX;
         let mut frame_buf: Vec<u8> = vec![];
@@ -101,62 +109,86 @@ async fn main() {
         let mut last_packet_polled = 0u32;
         let mut packets_seen = 0u32;        // should be the packet idx of the incoming packet
 
-        // Process frames
+        // Process packets
         loop {
+            read_buf(&socket_2, &mut buf).await;
+            let msg_type = buf[0];
 
-            // Reconstruct one frame
-            while frame_filled < frame_len {
-                read_buf(&socket_2, &mut buf).await;
+            match msg_type {
 
-                let (timestamp, offset, len, packet_idx) = (
-                    u64::from_be_bytes(buf[0..8].try_into().unwrap()),
-                    u32::from_be_bytes(buf[12..16].try_into().unwrap()) as usize,
-                    u32::from_be_bytes(buf[16..20].try_into().unwrap()) as usize,
-                    u32::from_be_bytes(buf[20..24].try_into().unwrap()),
-                );
+                // Packet
+                1 => {
+                    let (timestamp, offset, len, packet_idx) = (
+                        u64::from_be_bytes(buf[1..9].try_into().unwrap()),
+                        u32::from_be_bytes(buf[13..17].try_into().unwrap()) as usize,
+                        u32::from_be_bytes(buf[17..21].try_into().unwrap()) as usize,
+                        u32::from_be_bytes(buf[21..25].try_into().unwrap()),
+                    );
 
-                // Late frame - near impossible but log if does
-                if timestamp < frame_timestamp {
-                    eprintln!("\x1b[1;33mPacket dropped - late frame\x1b[0m");
+                    // Late frame - near impossible but log if does
+                    if timestamp < frame_timestamp {
+                        eprintln!("\x1b[1;33mPacket dropped - late frame\x1b[0m");
+                        packets_seen += 1; continue;
+                    }
+
+                    // New frame - drop old frame
+                    if timestamp > frame_timestamp {
+                        if frame_filled != 0 { eprintln!("\x1b[1;31mFrame reset - newer frame arrived\x1b[0m"); }
+                        frame_timestamp = timestamp;
+                        frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
+                    }
+
+                    // Fill in frame
+                    if frame_len == usize::MAX {
+                        frame_len = u32::from_be_bytes(buf[9..13].try_into().unwrap()) as usize;
+                        frame_buf.resize(frame_len, 0);
+                    }
+
+                    frame_buf[offset..(offset + len)].copy_from_slice(&buf[25..(25 + len)]);
+                    frame_filled += len;
+
+                    // Metrics
+                    let time_now = time();
+                    let latency = (time_now - timestamp) as u32;
+
+                    let since = packet_idx.saturating_sub(last_packet_polled);
+                    if since > METRICS_POLL_FREQ {
+                        let lost_packets = packet_idx.saturating_sub(packets_seen);
+                        let packet_loss = lost_packets as f32 / since as f32;
+                        println!("\x1b[1;32mSelf packet loss: {}\nSelf latency: {latency}ms\x1b[0m", packet_loss.as_percent());
+
+                        let mut msg = [0u8; 1450];
+                        msg[0] = 2;                                               // Msg type - metrics
+                        msg[1..5].copy_from_slice(&packet_loss.to_be_bytes());    // Packet loss
+                        msg[5..9].copy_from_slice(&latency.to_be_bytes());        // Latency
+                        socket_2.send_to(&msg, peer).await.unwrap();
+
+                        last_packet_polled = packet_idx; packets_seen = packet_idx;
+                    }
+
                     packets_seen += 1;
-                    continue;
-                }
 
-                // New frame - drop old frame
-                if timestamp > frame_timestamp {
-                    if frame_filled != 0 { eprintln!("\x1b[1;31mFrame reset - newer frame arrived\x1b[0m"); }
-                    frame_timestamp = timestamp;
-                    frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
+                    // If frame completed, send to render channel
+                    if frame_filled >= frame_len {
+                        tx_render.send(frame_buf.clone()).unwrap();
+                        frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
+                        println!("Frame received");
+                    }
                 }
-
-                // Fill in frame
-                if frame_len == usize::MAX {
-                    frame_len = u32::from_be_bytes(buf[8..12].try_into().unwrap()) as usize;
-                    frame_buf.resize(frame_len, 0);
-                }
-
-                frame_buf[offset..(offset + len)].copy_from_slice(&buf[24..(24 + len)]);
-                frame_filled += len;
 
                 // Metrics
-                let t = time();
-                writeln!(file, "{},{},{}", t, timestamp, t - timestamp).unwrap();
+                2 => {
+                    let (packet_loss, latency) = (
+                        f32::from_be_bytes(buf[1..5].try_into().unwrap()),
+                        u32::from_be_bytes(buf[5..9].try_into().unwrap()),
+                    );
 
-                let since = packet_idx.saturating_sub(last_packet_polled);
-                if since > METRICS_POLL_FREQ {
-                    let lost_packets = packet_idx.saturating_sub(packets_seen);
-                    let packet_loss = lost_packets as f32 / since as f32;
-                    println!("\x1b[1;32mPacket loss: {}\x1b[0m", packet_loss.as_percent());
-                    last_packet_polled = packet_idx; packets_seen = packet_idx;
+                    println!("\x1b[1;32mPeer packet loss: {}\nPeer latency: {latency}ms\x1b[0m", packet_loss.as_percent());
+                    tx_metrics.send(packet_loss).await.unwrap();
                 }
 
-                packets_seen += 1;
+                _ => { unreachable!(); }
             }
-
-            // Send to render channel
-            tx_render.send(frame_buf.clone()).unwrap();
-            frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
-            println!("Frame received");
         }
     };
 
