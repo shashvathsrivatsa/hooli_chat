@@ -29,7 +29,7 @@ async fn main() {
         let requested = RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestResolution);
         let mut camera = match Camera::new(index, requested) {
             Ok(camera) => camera,
-            Err(_) => { println!("Camera error"); return; }
+            Err(e) => { println!("\x1b[31mCamera error: {e}\x1b[0m"); return; }
         };
 
         camera.open_stream().unwrap();
@@ -66,7 +66,7 @@ async fn main() {
         }
 
         // Closed
-        println!("Camera channel closed");
+        println!("\x1b[31mCamera channel closed\x1b[0m");
     };
 
 
