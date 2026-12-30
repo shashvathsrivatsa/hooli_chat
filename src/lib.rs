@@ -13,10 +13,11 @@ pub use compression::*;
 
 // Std
 pub use std::{
-    net::{ Ipv4Addr, SocketAddr, SocketAddrV4 },
+    cmp::Ordering,
     io::Write,
-    time::Duration,
+    net::{ Ipv4Addr, SocketAddr, SocketAddrV4 },
     sync::Arc,
+    time::Duration,
 };
 
 // Tokio

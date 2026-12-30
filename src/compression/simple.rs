@@ -4,6 +4,7 @@ use turbojpeg::{ Image, PixelFormat, Subsamp };
 // ——— Simple Compression —————————————————————————————————————————————————————————————————————————————————————————————
 
 pub struct SimpleCompressor {
+    pub quality: i32,
     compressor: turbojpeg::Compressor
 }
 
@@ -13,7 +14,12 @@ impl SimpleCompressor {
         compressor.set_quality(quality).unwrap();
         compressor.set_subsamp(Subsamp::Sub2x2).unwrap();
 
-        Self { compressor }
+        Self { quality, compressor }
+    }
+
+    pub fn update_quality(&mut self, quality_change: i32) {
+        self.quality += quality_change;
+        self.compressor.set_quality(self.quality).unwrap();
     }
 
     pub fn compress(&mut self, frame: &Buffer) -> Vec<u8> {

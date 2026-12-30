@@ -4,6 +4,9 @@ use hooli_chat::*;
 
 const INITIAL_QUALITY: i32 = 60;
 const METRICS_POLL_FREQ: u32 = 1_000;    // Every X packets
+const MAX_PACKET_LOSS: f32 = 0.1;
+const QUALITY_CLIMB: i32 = 1;
+const QUALITY_DROP: i32 = -5;
 
 #[tokio::main]
 async fn main() {
@@ -53,20 +56,22 @@ async fn main() {
 
     // —— Streaming loop —————————————————————————————————————————————————————————————————
     let async_send_loop = async move {
-
-        // Dynamic compression
-        let quality = INITIAL_QUALITY;
-        let mut compressor = SimpleCompressor::new(quality);
-
-        // Metrics
+        let mut compressor = SimpleCompressor::new(INITIAL_QUALITY);
         let mut packet_idx = 0u32;
 
-        // Stream frames
+        // Frame received
         while let Some(frame) = rx_camera.recv().await {
+
+            // adaptive compression
             if let Ok(packet_loss) = rx_metrics.try_recv() {
-                println!("GOING TO DYNAMICALLY UPDATE QUALITY LATER WITH: {packet_loss}");
+                match packet_loss.partial_cmp(&MAX_PACKET_LOSS).unwrap() {
+                    Ordering::Less | Ordering::Equal => compressor.update_quality(QUALITY_CLIMB),
+                    Ordering::Greater => compressor.update_quality(QUALITY_DROP),
+                }
+                println!("\x1b[1;32mUpdated quality: {}\x1b[0m", compressor.quality);
             }
 
+            // segment & stream frame
             let timestamp: u128 = frame.capture_timestamp().unwrap().as_millis();
             let compressed = compressor.compress(&frame);
 
@@ -92,7 +97,7 @@ async fn main() {
     };
 
 
-    // —— Receiving loop —————————————————————————————————————————————————————————————————
+    // —— Packet loop ————————————————————————————————————————————————————————————————————
     let async_recv_loop = async move {
 
         // Frame bufer
@@ -125,20 +130,20 @@ async fn main() {
                         u32::from_be_bytes(buf[21..25].try_into().unwrap()),
                     );
 
-                    // Late frame - near impossible but log if does
+                    // late frame - near impossible but log if does
                     if timestamp < frame_timestamp {
                         eprintln!("\x1b[1;33mPacket dropped - late frame\x1b[0m");
                         packets_seen += 1; continue;
                     }
 
-                    // New frame - drop old frame
+                    // new frame - drop old frame
                     if timestamp > frame_timestamp {
                         if frame_filled != 0 { eprintln!("\x1b[1;31mFrame reset - newer frame arrived\x1b[0m"); }
                         frame_timestamp = timestamp;
                         frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
                     }
 
-                    // Fill in frame
+                    // fill in frame
                     if frame_len == usize::MAX {
                         frame_len = u32::from_be_bytes(buf[9..13].try_into().unwrap()) as usize;
                         frame_buf.resize(frame_len, 0);
@@ -147,7 +152,7 @@ async fn main() {
                     frame_buf[offset..(offset + len)].copy_from_slice(&buf[25..(25 + len)]);
                     frame_filled += len;
 
-                    // Metrics
+                    // metrics
                     let time_now = time();
                     let latency = (time_now - timestamp) as u32;
 
@@ -168,7 +173,7 @@ async fn main() {
 
                     packets_seen += 1;
 
-                    // If frame completed, send to render channel
+                    // if frame completed, send to render channel
                     if frame_filled >= frame_len {
                         tx_render.send(frame_buf.clone()).unwrap();
                         frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
