@@ -93,9 +93,9 @@ async fn main() {
 
                 // Newer frame - drop old frame
                 if timestamp > frame_timestamp {
+                    if frame_filled != 0 { println!("Frame dropped"); }
                     frame_timestamp = timestamp;
                     frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
-                    println!("Frame dropped");
                 }
 
                 // Initialize frame buffer
@@ -118,8 +118,8 @@ async fn main() {
 
     // —— Blocking render loop ———————————————————————————————————————————————————————————
     let blocking_render_loop = move || {
-        std::fs::remove_dir("frames").unwrap();
-        std::fs::create_dir("frames").unwrap();
+        let _ = std::fs::remove_dir_all("frames");
+        std::fs::create_dir_all("frames").unwrap();
 
         let time = || -> u128 {
             std::time::SystemTime::now()
