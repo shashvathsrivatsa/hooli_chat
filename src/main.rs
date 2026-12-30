@@ -12,7 +12,6 @@ async fn main() {
 
     let writer = Arc::new(socket);
     let reader = writer.clone();
-
     let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<Buffer>(16);
     let (tx_render, rx_render) = std::sync::mpsc::channel::<Vec<u8>>();
 
@@ -28,7 +27,11 @@ async fn main() {
     let blocking_camera_loop = move || {
         let index = CameraIndex::Index(0);
         let requested = RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestResolution);
-        let mut camera = Camera::new(index, requested).unwrap();
+        let mut camera = match Camera::new(index, requested) {
+            Ok(camera) => camera,
+            Err(_) => { println!("Camera error"); return; }
+        };
+
         camera.open_stream().unwrap();
 
         loop {
@@ -42,7 +45,7 @@ async fn main() {
     let async_send_loop = async move {
 
         // Dynamic compression
-        let mut quality = INITIAL_QUALITY;
+        let quality = INITIAL_QUALITY;
 
         // Stream frames
         while let Some(frame) = rx_camera.recv().await {
@@ -61,6 +64,9 @@ async fn main() {
 
             println!("Frame sent");
         }
+
+        // Closed
+        println!("Camera channel closed");
     };
 
 
@@ -126,17 +132,10 @@ async fn main() {
     };
 
     // —— Start ——————————————————————————————————————————————————————————————————————————
-    let a = || {
-        std::thread::spawn(blocking_camera_loop);
-        tokio::spawn(async_send_loop);
-    };
-
-    let b = || {
-        tokio::spawn(async_recv_loop);
-        std::thread::spawn(blocking_render_loop);
-    };
-
-    a();
+    std::thread::spawn(blocking_camera_loop);
+    tokio::spawn(async_send_loop);
+    tokio::spawn(async_recv_loop);
+    std::thread::spawn(blocking_render_loop);
     tokio::signal::ctrl_c().await.unwrap();
 }
 
