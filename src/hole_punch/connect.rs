@@ -2,7 +2,7 @@ use crate::*;
 
 // ——— Hole Punch —————————————————————————————————————————————————————————————————————————————————————————————————————
 
-pub async fn connect_public(socket: UdpSocket) -> (SocketAddrV4, UdpSocket) {
+pub async fn connect_public(socket: UdpSocket) -> (SocketAddr, UdpSocket) {
 
     // Hit STUN server
     let udp_ip: SocketAddrV4 = req_stun(&socket).await.unwrap();
@@ -33,7 +33,7 @@ pub async fn connect_public(socket: UdpSocket) -> (SocketAddrV4, UdpSocket) {
         .await.unwrap();
 
     let json: Value = res.json().await.unwrap();
-    let peer: SocketAddrV4 = json["peer"].as_str().unwrap().parse().unwrap();
+    let peer: SocketAddr = json["peer"].as_str().unwrap().parse().unwrap();
     println!("Peer IP: {}", peer);
 
     keepalive_token.cancel();

@@ -6,26 +6,20 @@ use hooli_chat::*;
 async fn main() {
     println!("Client started");
     let socket = UdpSocket::bind("0.0.0.0:6767").await.unwrap();
-
-    // let peer: SocketAddrV4 = "192.168.0.182:6767".parse().unwrap();
     let (peer, socket) = connect_public(socket).await;
 
     let writer = Arc::new(socket);
     let reader = writer.clone();
+
+    enum CameraMsgType { Init(Resolution), Frame(Buffer) }
     let (tx_camera, mut rx_camera) = tokio::sync::mpsc::channel::<CameraMsgType>(16);
     let (tx_render, rx_render) = std::sync::mpsc::channel::<Vec<u8>>();
 
-    enum CameraMsgType {
-        Init(Resolution),
-        Frame(Buffer)
-    }
-
     let mut buf = [0u8; 1450];
-
     let read_buf = async move |buf: &mut [u8]| {
         loop {
             let (read, addr) = reader.recv_from(buf).await.unwrap();
-            if read == 1450 && addr == SocketAddr::V4(peer) { return; }
+            if read == 1450 && addr == peer { return; }
         }
     };
 
@@ -87,23 +81,6 @@ async fn main() {
         let mut frame_buf: Vec<u8> = vec![];
         let mut frame_filled = 0;
 
-        //----------TEMP----------//
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("out.csv")
-            .unwrap();
-
-        writeln!(file, "time,received").unwrap();
-
-        let time = || -> u128 {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis()
-        };
-        //------------------------//
-
         // Process frames
         loop {
 
@@ -114,9 +91,7 @@ async fn main() {
                 let offset = u32::from_be_bytes(buf[12..16].try_into().unwrap()) as usize;
                 let len = u32::from_be_bytes(buf[16..20].try_into().unwrap()) as usize;
 
-                writeln!(file, "{},{}", time(), timestamp).unwrap();
-
-                // Newer frame - drop old buffer & update
+                // Newer frame - drop old frame
                 if timestamp > frame_timestamp {
                     frame_timestamp = timestamp;
                     frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
@@ -143,22 +118,19 @@ async fn main() {
 
     // —— Blocking render loop ———————————————————————————————————————————————————————————
     let blocking_render_loop = move || {
+        std::fs::remove_dir("frames").unwrap();
+        std::fs::create_dir("frames").unwrap();
+
+        let time = || -> u128 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        };
+
         loop {
             let frame = rx_render.recv().unwrap();
-
-            //----------TEMP----------//
-            std::fs::remove_dir("frames").unwrap();
-            std::fs::create_dir("frames").unwrap();
-
-            let time = || -> u128 {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis()
-            };
-            //------------------------//
-
-            std::fs::write(format!("capture-{}.jpg", time()), frame).unwrap();
+            std::fs::write(format!("frames/frame-{}.jpg", time()), frame).unwrap();
             println!("Frame saved to disk");
         }
     };
