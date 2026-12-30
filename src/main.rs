@@ -29,7 +29,14 @@ async fn main() {
         let requested = RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestResolution);
         let mut camera = match Camera::new(index, requested) {
             Ok(camera) => camera,
-            Err(e) => { println!("\x1b[31mCamera error: {e}\nCamera loop stopped\x1b[0m"); return; }
+            Err(e) => {
+                let why = match e {
+                    NokhwaError::OpenDeviceError(..) => "could not open camera",
+                    _ => &format!("{e}")
+                };
+                println!("\x1b[31mCamera loop stopped - {why}\x1b[0m");
+                return;
+            }
         };
 
         camera.open_stream().unwrap();
