@@ -1,2 +1,5 @@
 [build]
 rustflags = ["-Alinker-messages"]
+
+[future-incompat-report]
+frequency = "never"

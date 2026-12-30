@@ -1,10 +1,9 @@
 use hooli_chat::*;
-use turbojpeg::libc::MOD_FREQUENCY;
 
 // ——— Main ———————————————————————————————————————————————————————————————————————————————————————————————————————————
 
 const INITIAL_QUALITY: i32 = 60;
-const METRICS_POLL_FREQ: u32 = 10_000;    // Every X packets
+const METRICS_POLL_FREQ: u32 = 1_000;    // Every X packets
 
 #[tokio::main]
 async fn main() {
@@ -36,7 +35,7 @@ async fn main() {
                     NokhwaError::OpenDeviceError(..) => "could not open camera",
                     _ => &format!("{e}")
                 };
-                eprintln!("\x1b[0;31mCamera loop stopped - {why}\x1b[0m");
+                eprintln!("\x1b[1;31mCamera loop stopped - {why}\x1b[0m");
                 return;
             }
         };
@@ -45,7 +44,7 @@ async fn main() {
 
         loop {
             let frame = camera.frame().unwrap();
-            if tx_camera.capacity() != tx_camera.max_capacity() { eprintln!("\x1b[0;31mCOMPRESSOR STILL WORKING\x1b[0m"); };
+            if tx_camera.capacity() != tx_camera.max_capacity() { eprintln!("\x1b[1;31mCOMPRESSOR STILL WORKING\x1b[0m"); };
             tx_camera.blocking_send(frame).unwrap();
             println!("Frame processed from camera");
         }
@@ -83,7 +82,7 @@ async fn main() {
         }
 
         // Closed
-        eprintln!("\x1b[0;31mStreaming loop stopped\x1b[0m");
+        eprintln!("\x1b[1;31mStreaming loop stopped\x1b[0m");
     };
 
 
@@ -117,11 +116,15 @@ async fn main() {
                 );
 
                 // Late frame - near impossible but log if does
-                if timestamp < frame_timestamp { eprintln!("\x1b[0;33mFrame dropped\x1b[0m"); continue; }
+                if timestamp < frame_timestamp {
+                    eprintln!("\x1b[1;33mPacket dropped - late frame\x1b[0m");
+                    packets_seen += 1;
+                    continue;
+                }
 
                 // New frame - drop old frame
                 if timestamp > frame_timestamp {
-                    if frame_filled != 0 { eprintln!("\x1b[0;31mFrame dropped\x1b[0m"); }
+                    if frame_filled != 0 { eprintln!("\x1b[1;31mFrame reset - newer frame arrived\x1b[0m"); }
                     frame_timestamp = timestamp;
                     frame_len = usize::MAX; frame_buf.fill(0); frame_filled = 0;
                 }
@@ -139,12 +142,12 @@ async fn main() {
                 let t = time();
                 writeln!(file, "{},{},{}", t, timestamp, t - timestamp).unwrap();
 
-                if packet_idx - last_packet_polled > METRICS_POLL_FREQ {
+                let since = packet_idx.saturating_sub(last_packet_polled);
+                if since > METRICS_POLL_FREQ {
                     let lost_packets = packet_idx.saturating_sub(packets_seen);
-                    let packet_loss = lost_packets as f32 / METRICS_POLL_FREQ as f32;
+                    let packet_loss = lost_packets as f32 / since as f32;
                     println!("\x1b[1;32mPacket loss: {}\x1b[0m", packet_loss.as_percent());
-                    last_packet_polled = packet_idx;
-                    packets_seen = packet_idx;
+                    last_packet_polled = packet_idx; packets_seen = packet_idx;
                 }
 
                 packets_seen += 1;
